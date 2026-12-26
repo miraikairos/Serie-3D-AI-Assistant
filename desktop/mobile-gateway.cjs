@@ -5,7 +5,7 @@ const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const https = require("node:https");
-const { X509Certificate } = require("node:crypto");
+const { X509Certificate, randomBytes } = require("node:crypto");
 
 const PORT = 3443;
 const UPSTREAM = "http://localhost:3000";
@@ -29,7 +29,18 @@ function findInterface(cert) {
   }
   throw Error("The certificate does not match a private IPv4 address on this laptop. Check ipconfig and regenerate it if the IP changed.");
 }
-function createGateway({ip, netmask, key, cert}) {
+// The bearer never leaves the laptop. It lets the backend distinguish this
+// validated HTTPS gateway from a direct LAN request.
+function gatewayToken() {
+  const tokenPath = path.join(folder, "gateway-token");
+  try { fs.writeFileSync(tokenPath, randomBytes(32).toString("hex"), {flag:"wx",mode:0o600}); }
+  catch (error) { if(error.code!=="EEXIST")throw error; }
+  const token=fs.readFileSync(tokenPath,"utf8").trim();
+  if(!/^[a-f0-9]{64}$/.test(token))throw Error("Mobile gateway token is invalid.");
+  return token;
+}
+function createGateway({ip, netmask, key, cert, token}) {
+  if (!/^[a-f0-9]{64}$/.test(token || "")) throw Error("Missing mobile gateway token.");
   const origin = "https://" + ip + ":" + PORT;
   const host = ip + ":" + PORT;
   const mask = ipv4Number(netmask), network = ipv4Number(ip) & mask;
@@ -40,10 +51,14 @@ function createGateway({ip, netmask, key, cert}) {
       req.headers["sec-fetch-site"] !== "cross-site" &&
       (!req.headers.origin || req.headers.origin === origin);
   }
-  function headersFor(req) {
+  function headersFor(req, target) {
     const headers = {...req.headers, host:"localhost:3000"};
     for (const name of Object.keys(headers)) {
       if (name.startsWith("x-forwarded-") || name.startsWith("proxy-") || name === "forwarded") delete headers[name];
+    }
+    delete headers["x-serie-mobile-token"];
+    if (req.method === "POST" && target?.pathname === "/api/desktop-stt") {
+      headers["x-serie-mobile-token"] = token;
     }
     if (headers.origin) headers.origin = UPSTREAM;
     if (typeof headers.referer === "string" && headers.referer.startsWith(origin + "/")) headers.referer = UPSTREAM + headers.referer.slice(origin.length);
@@ -70,7 +85,7 @@ function createGateway({ip, netmask, key, cert}) {
     } else if (!["GET","HEAD"].includes(req.method) || target.pathname.startsWith("/api/")) {
       return send(res,405,"This mobile request is not allowed.");
     }
-    const upstream = http.request(UPSTREAM + target.pathname + target.search, {method:req.method, headers:headersFor(req)}, response => {
+    const upstream = http.request(UPSTREAM + target.pathname + target.search, {method:req.method, headers:headersFor(req,target)}, response => {
       const headers = {...response.headers};
       if (typeof headers.location === "string" && headers.location.startsWith(UPSTREAM + "/")) headers.location = origin + headers.location.slice(UPSTREAM.length);
       res.writeHead(response.statusCode || 502,headers);
@@ -112,7 +127,7 @@ function main() {
   const cert = fs.readFileSync(path.join(folder,"cert.pem"));
   const key = fs.readFileSync(path.join(folder,"key.pem"));
   const iface = findInterface(new X509Certificate(cert));
-  const server = createGateway({ip:iface.address,netmask:iface.netmask,key,cert});
+  const server = createGateway({ip:iface.address,netmask:iface.netmask,key,cert,token:gatewayToken()});
   server.on("error",e=>{console.error("Mobile gateway:",e.message);process.exitCode=1;});
   server.listen(PORT,iface.address,()=>{
     console.log("Open on your phone: https://"+iface.address+":"+PORT);
