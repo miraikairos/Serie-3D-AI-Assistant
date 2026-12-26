@@ -1,5 +1,23 @@
 
 
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { timingSafeEqual } from "node:crypto";
+
+// Only the validated local HTTPS gateway can use the mobile exception.
+// This secret is never included in a browser response or a public environment variable.
+async function authorizedMobileGateway(request: Request): Promise<boolean> {
+  const supplied = request.headers.get("x-serie-mobile-token");
+  if (!supplied || !/^[a-f0-9]{64}$/.test(supplied)) return false;
+  try {
+    const tokenPath = join(process.env.LOCALAPPDATA || homedir(), "SerieMobile", "gateway-token");
+    const expected = (await readFile(tokenPath, "utf8")).trim();
+    return /^[a-f0-9]{64}$/.test(expected) &&
+      timingSafeEqual(Buffer.from(supplied, "hex"), Buffer.from(expected, "hex"));
+  } catch { return false; }
+}
+
 // Groq-first microphone; local Whisper is used only for quota cooldown.
 let groqMicUntil = 0;
 function micRetryMs(response: Response) {
@@ -33,10 +51,12 @@ async function localWhisper(file: File, request: Request): Promise<Response> {
 
 export async function POST(request: Request) {
   const url = new URL(request.url);
-  // This endpoint is for the user's local desktop only, not public deployment.
-  if (!["localhost", "127.0.0.1"].includes(url.hostname) ||
-      request.headers.get("origin") !== url.origin) {
-    return Response.json({ error: "Desktop transcription is local-only." }, { status: 403 });
+  // Desktop uses its original same-origin loopback check. Mobile requests
+  // are accepted only after the dedicated gateway validates the LAN origin.
+  const localDesktop = ["localhost", "127.0.0.1"].includes(url.hostname) &&
+    request.headers.get("origin") === url.origin;
+  if (!localDesktop && !(await authorizedMobileGateway(request))) {
+    return Response.json({ error: "Desktop transcription is local-only. Start the Serie mobile HTTPS gateway for phone input." }, { status: 403 });
   }
   const key = process.env.GROQ_API_KEY?.trim();
   if (!key || key.includes("YOUR_")) {
