@@ -39,3 +39,33 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Serie private files and large assets
+*.bak
+.env*
+*.mp3
+*.wav
+*.flac
+*.ckpt
+*.pth
+*.pt
+*.onnx
+*.gguf
+*.safetensors
+*.bin
+*.zip
+*.sqlite
+*.log
+
+/project/
+/public/models/
+/public/animations/
+/public/serie-reply-ack/
+
+node_modules/
+.next/
+dist/
+build/
+.venv/
+.whisper-venv/
+__pycache__/

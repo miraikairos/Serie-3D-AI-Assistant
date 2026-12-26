@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Serie Local Music</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src file:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+</head><body><audio id="player" preload="none"></audio>
+<script>
+"use strict";
+const audio=document.getElementById("player");
+audio.volume=0.5;
+window.serieMusic=async (action,value)=>{
+  if(action==="state")return {ended:audio.ended,paused:audio.paused,error:!!audio.error};
+  if(action==="volume"){audio.volume=Math.max(0,Math.min(1,Number(value)));return true;}
+  if(action==="pause"){audio.pause();return true;}
+  if(action==="stop"){audio.pause();audio.removeAttribute("src");audio.load();return true;}
+  if(action==="restart"){if(!audio.src)throw Error("No track loaded");audio.currentTime=0;}
+  if(action==="load"){const url=new URL(value);if(url.protocol!=="file:")throw Error("Local file required");audio.pause();audio.src=url.href;}
+  if(!["load","resume","restart"].includes(action))throw Error("Unsupported player action");
+  let timer;
+  try{
+    await Promise.race([audio.play(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("Audio start timed out")),8000);})]);
+    return true;
+  }catch(e){audio.pause();throw e;}
+  finally{clearTimeout(timer);}
+};
+</script></body></html>
