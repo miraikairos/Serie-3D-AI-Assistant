@@ -76,14 +76,6 @@ const MOOD_ANIMATION: Record<Mood, AnimationName> = {
 
 const FULL_ACTIONS = new Set<Mood>(["clap", "jump", "spin", "squat", "pose", "wave", "peace"]);
 
-// The HTTPS phone gateway uses the same PCM capture and backend transcription
-// as Electron. It does not expose the Electron desktop task bridge.
-function usesLaptopMicrophone(): boolean {
-  return typeof window !== "undefined" &&
-    (!!window.serieDesktop ||
-      (window.isSecureContext && window.location.protocol === "https:" && window.location.port === "3443"));
-}
-
 function speechErrorMessage(code?: string): string {
   switch (code) {
     case "not-allowed":
@@ -808,12 +800,12 @@ export default function Home() {
         desktopCaptureRef.current || !mountedRef.current) return;
     // Browser Web Speech remains half-duplex; Electron supports full-duplex
     // capture through the existing echo-cancelled PCM input.
-    if (!usesLaptopMicrophone() && (busyRef.current || voiceAbortRef.current)) return;
+    if (!window.serieDesktop && (busyRef.current || voiceAbortRef.current)) return;
 
     window.dispatchEvent(new CustomEvent("anime-assistant-audio-unlock"));
 
-    if (usesLaptopMicrophone()) {
-      // Electron and the mobile gateway do not need Chrome's Web Speech service. Capture locally
+    if (window.serieDesktop) {
+      // Electron does not need Chrome's Web Speech service. Capture locally
       // only while armed, then transcribe spoken chunks through the existing key.
       const attempt = ++micAttemptRef.current;
       const controller = new AbortController();
@@ -1007,8 +999,8 @@ export default function Home() {
   // Do not spawn overlapping captures: startListening also guards its refs.
   useEffect(() => {
     if (!handsFree || listening) return;
-    if (!usesLaptopMicrophone() && (loading || voiceLoading || isSpeaking)) return;
-    const delay = usesLaptopMicrophone() ? Math.max(100, micRetryAtRef.current - performance.now()) : 600;
+    if (!window.serieDesktop && (loading || voiceLoading || isSpeaking)) return;
+    const delay = window.serieDesktop ? Math.max(100, micRetryAtRef.current - performance.now()) : 600;
     const timer = setTimeout(() => void startListening(), delay);
     return () => clearTimeout(timer);
   }, [handsFree, loading, voiceLoading, isSpeaking, listening, micCycle, startListening]);
@@ -1021,7 +1013,7 @@ export default function Home() {
     }
     setHandsFreeMode(true);
     window.dispatchEvent(new CustomEvent("anime-assistant-audio-unlock"));
-    if (usesLaptopMicrophone() || (!busyRef.current && !voiceAbortRef.current)) void startListening();
+    if (window.serieDesktop || (!busyRef.current && !voiceAbortRef.current)) void startListening();
   };
 
   const pokeSerie = () => {
