@@ -166,7 +166,13 @@ npm run desktop
 
 Serie should appear as a desktop companion. For the full web interface, open `http://localhost:3000`.
 
-Keep required services running during development. A single-click launcher is planned.
+Keep required services running during manual development.
+
+### One-click Windows launcher
+
+After completing the setup above, double-click [Serie.cmd](Serie.cmd) in File Explorer. The launcher starts missing local services, waits for the application to be ready, and opens Serie. It looks for the existing sibling `kokoro-native` installation first, or `services/kokoro-native` in the repository. Native Kokoro and Ollama are started when selected by your configuration; local Whisper is started if its environment exists. It does not download dependencies or models.
+
+Use **Quit Serie** from the system tray to stop only the services the launcher started. Services already running are left alone. Startup logs, which may include transcripts, are stored locally under `%LOCALAPPDATA%\\SerieLauncher`. This is a development launcher, not an installer.
 
 ## Project layout
 
@@ -197,7 +203,7 @@ Keep the development server on your own machine, protect API keys and review gen
 - [x] Hybrid chat routing and lightweight local model support
 - [ ] Fully offline voice mode without a cloud key
 - [ ] Unified settings and service lifecycle management
-- [ ] Single-click launcher
+- [x] Single-click development launcher
 - [ ] Windows installer and versioned releases
 - [ ] Reproducible installation, dependency locking and broader hardware testing
 
