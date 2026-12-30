@@ -12,6 +12,7 @@ import type { ChatEvent } from "@/lib/chat-router";
 import { MoodPrefix, SpeechChunker, TextQueue, readChatEvents, type Mood } from "@/lib/speech-stream";
 import { KokoroClient } from "@/lib/kokoro-client";
 import { captureDesktopSpeech, transcribeDesktopSpeech } from "@/lib/desktop-mic";
+import { runGeminiLive, type LiveVoice, type LiveBridge } from "@/lib/gemini-live";
 import { parseSerieCommand, resemblesPlayback } from "@/lib/serie-commands";
 
 import type {
@@ -105,6 +106,19 @@ export default function Home() {
   const [handsFree, setHandsFree] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceError, setVoiceError] = useState("");
+  const [liveAvailable, setLiveAvailable] = useState(false);
+  const [liveMode, setLiveMode] = useState<LiveVoice | "Standard">("Standard");
+  const [liveStatus, setLiveStatus] = useState("Standby");
+  const liveModeRef = useRef<LiveVoice | "Standard">("Standard");
+  const liveCaptureRef = useRef<AbortController | null>(null);
+  const liveMemoryRef = useRef("");
+  useEffect(() => {
+    let active = true;
+    void window.serieDesktop?.liveAvailable?.().then(value => {
+      if (active) setLiveAvailable(value);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
   // Serie desktop mode is separate from the normal website.
   const [desktopMode, setDesktopMode] = useState<boolean | null>(null);
   const [desktopMenuOpen, setDesktopMenuOpen] = useState(false);
@@ -282,6 +296,14 @@ export default function Home() {
   const stopListening = useCallback(() => {
     micAttemptRef.current += 1;
     startingMicRef.current = false;
+    if (liveCaptureRef.current) {
+      const live = liveCaptureRef.current;
+      liveCaptureRef.current = null;
+      live.abort();
+      setIsSpeaking(false);
+      setSubtitle("");
+      window.dispatchEvent(new CustomEvent("anime-assistant-stop"));
+    }
     desktopCaptureRef.current?.abort();
     desktopCaptureRef.current = null;
     setDesktopTranscribing(false);
@@ -797,12 +819,88 @@ export default function Home() {
 
   const startListening = useCallback(async () => {
     if (!handsFreeRef.current || startingMicRef.current || recognitionRef.current ||
-        desktopCaptureRef.current || !mountedRef.current) return;
+        desktopCaptureRef.current || liveCaptureRef.current || !mountedRef.current) return;
     // Browser Web Speech remains half-duplex; Electron supports full-duplex
     // capture through the existing echo-cancelled PCM input.
     if (!window.serieDesktop && (busyRef.current || voiceAbortRef.current)) return;
 
     window.dispatchEvent(new CustomEvent("anime-assistant-audio-unlock"));
+
+    if (window.serieDesktop && liveModeRef.current !== "Standard") {
+      // Typed tasks and Kokoro replies retain exclusive access to the mic/audio.
+      if (busyRef.current || voiceAbortRef.current || backgroundDraftRef.current) return;
+      const bridge = window.serieDesktop;
+      if (bridge.liveOpen && bridge.liveAudio && bridge.liveEnd && bridge.liveClose && bridge.onLiveEvent && bridge.liveAvailable) {
+        const voice = liveModeRef.current;
+        const controller = new AbortController();
+        liveCaptureRef.current = controller;
+        startingMicRef.current = true;
+        const active = () => mountedRef.current && !controller.signal.aborted && liveCaptureRef.current === controller;
+        let phrase = "", lastMoodText = "", playing = false;
+        const react = () => {
+          if (!playing || !phrase || phrase === lastMoodText) return;
+          if (lastMoodText && phrase.length - lastMoodText.length < 55) return;
+          window.dispatchEvent(new CustomEvent("anime-assistant-speaking-phrase", {
+            detail: { mood: "neutral", text: phrase.slice(lastMoodText.length) }
+          }));
+          lastMoodText = phrase;
+        };
+        try {
+          await runGeminiLive({
+            bridge: bridge as LiveBridge, voice, signal: controller.signal,
+            memory: () => liveMemoryRef.current,
+            onArmed: () => { if (active()) { setListening(true); setVoiceError(""); } },
+            onSpeech: () => {
+              if (active() && !playing) window.dispatchEvent(new CustomEvent("anime-assistant-listen-start"));
+            },
+            onSpeechEnd: () => { if (active()) window.dispatchEvent(new CustomEvent("anime-assistant-listen-stop")); },
+            onAudio: analyser => {
+              if (active()) window.dispatchEvent(new CustomEvent("serie-live-audio", { detail: { analyser } }));
+            },
+            onPlaying: (value, finished) => {
+              if (!active()) return;
+              playing = value;
+              setIsSpeaking(value);
+              if (value) react();
+              else {
+                lastMoodText = ""; phrase = "";
+                setSubtitle("");
+                window.dispatchEvent(new CustomEvent("anime-assistant-stop", { detail: { finished } }));
+              }
+            },
+            onText: text => { if (active()) { phrase = text; setSubtitle(text); react(); } },
+            onTurn: (user, assistant) => {
+              if (!active()) return;
+              // Only completed live turns enter history. Never execute model text.
+              const additions: Message[] = [];
+              if (user) additions.push({ role: "user", content: user });
+              if (assistant) additions.push({ role: "assistant", content: assistant });
+              messagesRef.current = [...messagesRef.current, ...additions].slice(-100);
+              setMessages(messagesRef.current);
+              liveMemoryRef.current = (liveMemoryRef.current + "\n" +
+                additions.map(m => m.role + ": " + m.content).join("\n")).slice(-2400);
+              setLastAiProvider({ provider: "Gemini Live", model: voice });
+            },
+            onStatus: status => { if (active()) setLiveStatus(status); },
+          });
+        } catch (error) {
+          if (active()) {
+            liveModeRef.current = "Standard"; setLiveMode("Standard");
+            setVoiceError((error instanceof Error ? error.message : "Gemini Live unavailable.") + " Switched to Standard; please repeat.");
+            micRetryAtRef.current = performance.now() + 1000;
+          }
+        } finally {
+          if (liveCaptureRef.current === controller) {
+            liveCaptureRef.current = null; startingMicRef.current = false;
+            setListening(false); setIsSpeaking(false); setSubtitle("");
+            window.dispatchEvent(new CustomEvent("anime-assistant-stop"));
+            setMicCycle(n => n + 1);
+          }
+        }
+        return;
+      }
+      liveModeRef.current = "Standard"; setLiveMode("Standard");
+    }
 
     if (window.serieDesktop) {
       // Electron does not need Chrome's Web Speech service. Capture locally
@@ -1003,7 +1101,7 @@ export default function Home() {
     const delay = window.serieDesktop ? Math.max(100, micRetryAtRef.current - performance.now()) : 600;
     const timer = setTimeout(() => void startListening(), delay);
     return () => clearTimeout(timer);
-  }, [handsFree, loading, voiceLoading, isSpeaking, listening, micCycle, startListening]);
+  }, [handsFree, loading, voiceLoading, isSpeaking, listening, micCycle, draftWriting, startListening]);
 
   const toggleHandsFree = () => {
     if (handsFreeRef.current) {
@@ -1016,6 +1114,15 @@ export default function Home() {
     if (window.serieDesktop || (!busyRef.current && !voiceAbortRef.current)) void startListening();
   };
 
+  const cycleVoiceMode = () => {
+    const next = liveModeRef.current === "Standard" ? "Leda" : liveModeRef.current === "Leda" ? "Despina" : "Standard";
+    stopListening();
+    liveModeRef.current = next;
+    setLiveMode(next);
+    setLiveStatus("Standby");
+    setVoiceError("");
+  };
+
   const pokeSerie = () => {
     const now = performance.now();
     const hits = pokeTimesRef.current.filter(t => now - t < 1500);
@@ -1024,14 +1131,14 @@ export default function Home() {
     setDesktopMenuOpen(true);
     if (hits.length === 2) {
       setPokeBubble("Eep! Boss?!");
-      if (!busyRef.current && !voiceAbortRef.current) triggerAnimation("Surprised");
+      if (!busyRef.current && !voiceAbortRef.current && !isSpeaking) triggerAnimation("Surprised");
     } else if (hits.length >= 4 && now - lastAngryRef.current > 7000) {
       lastAngryRef.current = now;
       pokeTimesRef.current = [];
       const lines = ["Hey, Boss! Stop poking me!", "Boss! Let me relax!", "Heeey! That's enough poking!"];
       const line = lines[Math.floor(Math.random() * lines.length)];
       setPokeBubble(line);
-      if (!busyRef.current && !voiceAbortRef.current) {
+      if (!busyRef.current && !voiceAbortRef.current && !isSpeaking) {
         stopListening();
         window.dispatchEvent(new CustomEvent("anime-assistant-audio-unlock"));
         triggerAnimation("Angry");
@@ -1069,6 +1176,7 @@ export default function Home() {
         window.serieDesktop?.cancelDraft?.(true);
       }
       if (draftStatusTimerRef.current) clearTimeout(draftStatusTimerRef.current);
+      liveCaptureRef.current?.abort();
       desktopCaptureRef.current?.abort();
       if (pokeTimeoutRef.current) clearTimeout(pokeTimeoutRef.current);
       chatAbortRef.current?.abort();
@@ -1147,6 +1255,10 @@ export default function Home() {
                   setVoiceError("Could not reach the local music player.");
                 }
               }}>⏯</button>
+            {liveAvailable && <button type="button"
+              title={"Voice mode: " + liveMode + " • Click to switch Standard / Leda / Despina"}
+              aria-label={"Voice mode: " + liveMode + ". Change voice mode"}
+              onClick={cycleVoiceMode}>{liveMode === "Standard" ? "S" : liveMode === "Leda" ? "L" : "D"}</button>}
             <button type="button" title="Hide to tray" aria-label="Hide Serie"
               onClick={() => window.serieDesktop?.hide()}>−</button>
           </div>
@@ -1160,7 +1272,7 @@ export default function Home() {
               <button type="button" onClick={() => setDesktopChatOpen(open => !open)}
                 aria-pressed={desktopChatOpen}>Chat {desktopChatOpen ? "×" : ""}</button>
               <button type="button" onClick={toggleHandsFree} aria-pressed={handsFree}
-                title="Desktop microphone transcribes detected speech"
+                title={liveMode === "Standard" ? "Desktop microphone transcribes detected speech" : "Gemini Live microphone · " + liveMode}
                 className={handsFree ? "active" : ""}>
                 {desktopTranscribing ? "Recognizing…" : handsFree ? "Mic on" : "Mic"}
               </button>
@@ -1171,7 +1283,7 @@ export default function Home() {
             </div>
           )}
           {handsFree && !desktopChatOpen && (
-            <p className="serie-mic-note">Mic armed · {window.serieDesktop ? "desktop recognition" : "browser recognition"}</p>
+            <p className="serie-mic-note">Mic armed · {liveMode !== "Standard" ? liveMode + " · " + liveStatus : window.serieDesktop ? "desktop recognition" : "browser recognition"}</p>
           )}
           {!desktopChatOpen && (voiceError || chatError) && (
             <p className="serie-desktop-error" role="alert">{voiceError || chatError}</p>

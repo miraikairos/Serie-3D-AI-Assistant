@@ -1,8 +1,9 @@
+import type { LiveBridge } from "./gemini-live";
 // Desktop-only voice capture. No continuous upload: only a detected utterance
 // is sent to the authenticated server-side transcription endpoint.
 declare global {
   interface Window {
-    serieDesktop?: {
+    serieDesktop?: Partial<LiveBridge> & {
       hide: () => void;
       runTask?: (text: string) => Promise<{ ok: boolean; message: string } | null>;
       cancelDraft?: (clearPending?: boolean) => void;
