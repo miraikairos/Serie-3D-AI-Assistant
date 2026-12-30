@@ -202,6 +202,7 @@ export default function Avatar({
     let speechAudio: HTMLAudioElement | null = null;
     let speechContext: AudioContext | null = null;
     let speechAnalyser: AnalyserNode | null = null;
+    let liveAnalyser: AnalyserNode | null = null;
     let speechSource: MediaElementAudioSourceNode | null = null;
 
     const speechData = new Float32Array(2048);
@@ -764,6 +765,7 @@ export default function Avatar({
         .detail?.audio;
       if (!audio) return;
 
+      liveAnalyser = null;
       const wasSpeaking = isSpeaking;
       thinkingActive = false;
       isSpeaking = true;
@@ -794,6 +796,22 @@ export default function Avatar({
       }
     };
 
+    const handleLiveAudio = (event: Event) => {
+      const analyser = (event as CustomEvent<{ analyser: AnalyserNode }>).detail?.analyser;
+      if (!analyser) return;
+      liveAnalyser = analyser;
+      thinkingActive = false;
+      isSpeaking = true;
+      listeningRef.current = false;
+      commandIdRef.current = null;
+      gestureDirector.beginReply();
+      phraseReady = false;
+      nextSpeakGesture = performance.now();
+      speakingMood = "neutral";
+      nextBeat = elapsed;
+      playAnimation("ModelPose", true);
+    };
+
     const handleSpeakingPhrase = (event: Event) => {
       const detail = (event as CustomEvent<{ mood?: string; text?: string }>).detail;
       const result = gestureDirector.observe(detail?.mood ?? "neutral", detail?.text ?? "");
@@ -812,6 +830,7 @@ export default function Avatar({
       const finishReaction = finished && isSpeaking && autoMode === "speech" &&
         !currentIsLooping && !!currentAction?.isRunning();
       phraseReady = false;
+      liveAnalyser = null;
       isSpeaking = false;
       listeningRef.current = false;
       commandIdRef.current = null;
@@ -847,6 +866,7 @@ export default function Avatar({
       "anime-assistant-audio-start",
       handleSpeechStart
     );
+    window.addEventListener("serie-live-audio", handleLiveAudio);
     window.addEventListener("anime-assistant-speaking-phrase", handleSpeakingPhrase);
     window.addEventListener("anime-assistant-stop", handleSpeechStop);
 
@@ -917,8 +937,8 @@ const render = () => {
         }
       }
 
-      const speechPlaying = isSpeaking && !!speechAudio &&
-        !speechAudio.paused && !speechAudio.ended;
+      const speechPlaying = isSpeaking && (!!liveAnalyser || (!!speechAudio &&
+        !speechAudio.paused && !speechAudio.ended));
       // Choose an immediate reaction for the first phrase, then new gestures
       // only when the previous action has finished and sound is playing.
       if (
@@ -1103,13 +1123,14 @@ const render = () => {
           };
 
           // ---- Lip-sync ----
-          const playing = isSpeaking && !!speechAudio &&
+          const playing = isSpeaking && (!!liveAnalyser || (!!speechAudio &&
             !speechAudio.paused && !speechAudio.ended &&
-            !speechAudio.seeking && speechAudio.readyState >= 2;
+            !speechAudio.seeking && speechAudio.readyState >= 2));
+          const activeAnalyser = liveAnalyser ?? speechAnalyser;
           let target = 0;
-          if (playing && speechAnalyser) {
+          if (playing && activeAnalyser) {
             // A wider audio window suppresses tiny waveform fluctuations.
-            speechAnalyser.getFloatTimeDomainData(speechData);
+            activeAnalyser.getFloatTimeDomainData(speechData);
             let sum = 0;
             for (let i = 0; i < speechData.length; i++) {
               sum += speechData[i] * speechData[i];
@@ -1264,6 +1285,7 @@ const render = () => {
         "anime-assistant-audio-start",
         handleSpeechStart
       );
+      window.removeEventListener("serie-live-audio", handleLiveAudio);
       window.removeEventListener("anime-assistant-speaking-phrase", handleSpeakingPhrase);
       window.removeEventListener("anime-assistant-stop", handleSpeechStop);
 

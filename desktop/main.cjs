@@ -1,11 +1,13 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, dialog, session } = require("electron");
 const path = require("node:path");
+const { registerGeminiLive } = require("./gemini-live.cjs");
 const { runTask, cancelDraft } = require("./tasks.cjs");
 
 const URL = "http://localhost:3000/?desktop=1";
 const ORIGIN = "http://localhost:3000";
 let win = null, tray = null, quitting = false, ignoreMouse = false;
 let alwaysOnTop = true;
+let closeLive = () => {};
 app.setName("Serie");
 const isLocal = url => {
   try { return new URLConstructor(url).origin === ORIGIN; } catch { return false; }
@@ -23,6 +25,7 @@ function setClickThrough(enabled) {
 }
 function hideWindow() {
   if (!win || win.isDestroyed()) return;
+  closeLive();
   win.webContents.send("serie:hidden");
   win.hide();
 }
@@ -93,7 +96,9 @@ function createWindow() {
   win.on("close", event => {
     if (!quitting) { event.preventDefault(); hideWindow(); }
   });
-  win.on("closed", () => { win = null; });
+  win.webContents.on("did-start-loading", closeLive);
+  win.webContents.on("render-process-gone", closeLive);
+  win.on("closed", () => { closeLive(); win = null; });
 
   win.loadURL(URL).then(() => {
     if (win && !win.isDestroyed()) win.showInactive();
@@ -118,6 +123,7 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
       contents === win?.webContents && isLocal(requestingOrigin) &&
       permission === "media" && details?.mediaType === "audio");
+    closeLive = registerGeminiLive(ipcMain, event => authorized(event) && event.senderFrame === event.sender.mainFrame);
     ipcMain.handle("serie:run-task", (event, text) => {
   console.log("Desktop task diagnostic:", {
     allowed: authorized(event),
@@ -149,6 +155,6 @@ if (!app.requestSingleInstanceLock()) {
     refreshTray();
     createWindow();
   });
-  app.on("before-quit", () => { quitting = true; });
+  app.on("before-quit", () => { closeLive(); quitting = true; });
   app.on("window-all-closed", () => app.quit());
 }
